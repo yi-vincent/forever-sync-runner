@@ -231,6 +231,9 @@ jobs:
       # 是唯一来源，lib/upstream.js 的 fetchPage 读它；收割失败时没有 token，要 token 的项软失败，下一轮重收重试。
       - name: Pull upstream data
         id: pull
+        env:
+          # 无限服任务详情（登录接口）用；没配就跳过那一项。可逗号分隔多个 openId 轮询。
+          SCARLET5_OPENID: ${{ secrets.SCARLET5_OPENID }}
         run: |
           # 不用 -e：GitHub 默认用 bash -e 跑，step 失败时 return 1 会让整步退出，后面的项、开 PR、发版全被跳过
           # （2026-10-07 run #33：职业改动被 CloudFront 403，副本掉落跑了 20 分钟的结果也没进 PR）。
@@ -393,25 +396,16 @@ jobs:
             else
               skipped "专业数据" "客户端 build 没变、这 12 小时已同步过，本次跳过。"
             fi
-            # 被拦（403 / 405）一次退避最长要等七分多钟，被拦后还会放慢节奏，单独限时 70 分钟（脚本最后才写盘，超时不会留半截数据；
-            # 拉到的经典 / Forever 页面照样存进按周缓存，下一轮接着补）。11-05 run #177 在 45 分钟处被杀。
-            # 整个 job 上限 150 分钟，这一项 70 + 经典 60 的副本掉落 20 + 时光服物价 40 加起来也不会撑破。
-            # 成功或数据校验没过：done_mark / invalid_mark 照旧。超时（exit 124）：当天记空标记，避免同日每两小时再烧 70 分钟；
-            # 其它网络失败仍不记，下一轮照常重试。页面进度靠上面的 forever/classic 缓存跨轮累积。
+            # 经典 60 的副本掉落仍抓 Wowhead（被拦会退避、放慢，限时见下面 --edition classic 那步）。
+            # 无限服副本掉落 + 副本任务：改从蓝色隐士公开接口取（免登录，几十个请求），替代原先抓 Wowhead 的 sync-zone-loot（常被拦）。
             if paused "副本掉落"; then :
             elif due zone-loot-forever; then
               BEFORE="$(snap)"
-              step --check zones "副本掉落" "同步失败或超时（地区 / NPC 页可能被 CloudFront 拦截），本次跳过，沿用现有数据。" \
-                timeout 70m node scripts/sync-zone-loot.js --assets --cache .cache/zone-loot-forever --classic-cache .cache/zone-loot-classic --report "$REPORT"
-              zl_rc=$?
-              if [ "$zl_rc" -eq 0 ]; then
-                done_mark zone-loot-forever "$BEFORE"
-              elif [ "$STEP_INVALID" = true ]; then
-                invalid_mark zone-loot-forever
-              elif [ "$zl_rc" -eq 124 ]; then
-                : > "$MARKS/zone-loot-forever"
-                echo "副本掉落超时，今日内不再重试（页面缓存已保留进度，明天再试）"
-              fi
+              step --check zones "副本掉落" "同步失败（上游接口不可用），本次跳过，沿用现有数据。" \
+                node scripts/sync-forever-dungeon-loot.js --report "$REPORT" \
+                && done_mark zone-loot-forever "$BEFORE" || invalid_mark zone-loot-forever
+              step --check dungeonQuests "副本任务" "同步失败（上游接口不可用），本次跳过，沿用现有数据。" \
+                node scripts/sync-forever-dungeon-quests.js --report "$REPORT"
             else
               skipped "副本掉落" "今天已同步过，本次跳过。"
             fi
@@ -443,6 +437,19 @@ jobs:
                 && done_mark quests-forever "$BEFORE" || invalid_mark quests-forever
             else
               skipped "Forever 任务" "今天已同步过，本次跳过。"
+            fi
+            # 无限服任务详情：登录接口，用 secrets.SCARLET5_OPENID 从蓝色隐士补任务正文 / 目标 / 奖励 / 坐标。
+            # 没配 openId 就整项跳过（骨架与已补内容沿用现有数据）；配了就增量补未处理的任务（每轮最多 400 条）。
+            # 排在「Forever 任务」（Questie 发现新任务）之后；delta 已保留详情补全，不会互相冲掉。
+            if [ -z "$SCARLET5_OPENID" ]; then
+              skipped "任务详情" "未配置 SCARLET5_OPENID，跳过（沿用现有数据）。"
+            elif due quest-detail-forever; then
+              BEFORE="$(snap)"
+              step --check questDetail "任务详情" "同步失败（登录接口不可用或 openId 失效），本次跳过，沿用现有数据。" \
+                node scripts/sync-forever-quest-detail.js --limit 400 --report "$REPORT" \
+                && done_mark quest-detail-forever "$BEFORE" || invalid_mark quest-detail-forever
+            else
+              skipped "任务详情" "今天已同步过，本次跳过。"
             fi
             # 阵营声望与坐骑（只有 Forever）：声望每天抓 60 个阵营页，坐骑平时只抓 1 个列表页（物品页增量，见下）。
             # 和副本掉落一样每天最多跑一次，被拦只跳过本项。脚本最终失败直接报错、不写半截数据。
