@@ -398,7 +398,10 @@ jobs:
             fi
             # 经典 60 的副本掉落仍抓 Wowhead（被拦会退避、放慢，限时见下面 --edition classic 那步）。
             # 无限服副本掉落 + 副本任务：改从蓝色隐士公开接口取（免登录，几十个请求），替代原先抓 Wowhead 的 sync-zone-loot（常被拦）。
+            # 每周一（UTC）同步一次（蓝色隐士数据变化不频繁，不每天打）；当天失败会随 2 小时一轮重试，成功后本周不再跑。
             if paused "副本掉落"; then :
+            elif [ "$(date -u +%u)" != "1" ]; then
+              skipped "副本掉落" "每周一同步无限服副本，本次跳过。"
             elif due zone-loot-forever; then
               BEFORE="$(snap)"
               step --check zones "副本掉落" "同步失败（上游接口不可用），本次跳过，沿用现有数据。" \
@@ -407,7 +410,7 @@ jobs:
               step --check dungeonQuests "副本任务" "同步失败（上游接口不可用），本次跳过，沿用现有数据。" \
                 node scripts/sync-forever-dungeon-quests.js --report "$REPORT"
             else
-              skipped "副本掉落" "今天已同步过，本次跳过。"
+              skipped "副本掉落" "本周已同步过，本次跳过。"
             fi
             # 职业改动：同专业，build 变了立刻跑，没变时每 12 小时一次。跳过时补丁说明读的是现有产物。
             if [ "$BUILD_CHANGED" = true ] || due "changes-forever-$HALF"; then
@@ -440,16 +443,18 @@ jobs:
             fi
             # 无限服任务详情：登录接口，用 secrets.SCARLET5_OPENID 从蓝色隐士补任务正文 / 目标 / 奖励 / 坐标。
             # 没配 openId 就整项跳过（骨架与已补内容沿用现有数据）；配了就增量补未处理的任务（每轮最多 400 条）。
-            # 排在「Forever 任务」（Questie 发现新任务）之后；delta 已保留详情补全，不会互相冲掉。
+            # 排在「Forever 任务」（Questie 发现新任务）之后；delta 已保留详情补全，不会互相冲掉。每周一同步一次。
             if [ -z "$SCARLET5_OPENID" ]; then
               skipped "任务详情" "未配置 SCARLET5_OPENID，跳过（沿用现有数据）。"
+            elif [ "$(date -u +%u)" != "1" ]; then
+              skipped "任务详情" "每周一同步，本次跳过。"
             elif due quest-detail-forever; then
               BEFORE="$(snap)"
               step --check questDetail "任务详情" "同步失败（登录接口不可用或 openId 失效），本次跳过，沿用现有数据。" \
                 node scripts/sync-forever-quest-detail.js --limit 400 --report "$REPORT" \
                 && done_mark quest-detail-forever "$BEFORE" || invalid_mark quest-detail-forever
             else
-              skipped "任务详情" "今天已同步过，本次跳过。"
+              skipped "任务详情" "本周已同步过，本次跳过。"
             fi
             # 阵营声望与坐骑（只有 Forever）：声望每天抓 60 个阵营页，坐骑平时只抓 1 个列表页（物品页增量，见下）。
             # 和副本掉落一样每天最多跑一次，被拦只跳过本项。脚本最终失败直接报错、不写半截数据。
