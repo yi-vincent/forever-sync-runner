@@ -450,12 +450,35 @@ jobs:
               skipped "任务详情" "每周一同步，本次跳过。"
             elif due quest-detail-forever; then
               BEFORE="$(snap)"
-              step --check questDetail "任务详情" "同步失败（登录接口不可用或 openId 失效），本次跳过，沿用现有数据。" \
+              # 校验套件是 foreverQuests（查 quests-forever.json 的同一套）；早先写的 questDetail 套件并不存在，
+              # data.mjs 会以「没有这个检查套件」退出 2，这一项会被当成校验失败整项退回。
+              step --check foreverQuests "任务详情" "同步失败（登录接口不可用或 openId 失效），本次跳过，沿用现有数据。" \
                 node scripts/sync-forever-quest-detail.js --limit 400 --report "$REPORT" \
                 && done_mark quest-detail-forever "$BEFORE" || invalid_mark quest-detail-forever
             else
               skipped "任务详情" "本周已同步过，本次跳过。"
             fi
+            # 无限服装备兑换 / 职业任务 / 毕业装：同样是蓝色隐士登录接口（secrets.SCARLET5_OPENID），每周一各同步一次；
+            # 没配 openId 整项跳过（沿用现有数据）。三个脚本失败都不写盘；校验不过整项退回。毕业装全量几百到一千多次请求，十来分钟。
+            for S5 in "exchange-forever|装备兑换|sync-forever-exchange.js|exchange" \
+                      "class-quests-forever|职业任务|sync-forever-class-quests.js|classQuests" \
+                      "bis-forever|毕业装（Forever）|sync-forever-bis.js|foreverBis"; do
+              IFS='|' read -r S5_KEY S5_NAME S5_SCRIPT S5_SUITE <<< "$S5"
+              if [ ! -f "scripts/$S5_SCRIPT" ]; then
+                skipped "$S5_NAME" "内容仓库还没有 scripts/$S5_SCRIPT，跳过。"
+              elif [ -z "$SCARLET5_OPENID" ]; then
+                skipped "$S5_NAME" "未配置 SCARLET5_OPENID，跳过（沿用现有数据）。"
+              elif [ "$(date -u +%u)" != "1" ]; then
+                skipped "$S5_NAME" "每周一同步，本次跳过。"
+              elif due "$S5_KEY"; then
+                BEFORE="$(snap)"
+                step --check "$S5_SUITE" "$S5_NAME" "同步失败（登录接口不可用或 openId 失效），本次跳过，沿用现有数据。" \
+                  node "scripts/$S5_SCRIPT" --report "$REPORT" \
+                  && done_mark "$S5_KEY" "$BEFORE" || invalid_mark "$S5_KEY"
+              else
+                skipped "$S5_NAME" "本周已同步过，本次跳过。"
+              fi
+            done
             # 阵营声望与坐骑（只有 Forever）：声望每天抓 60 个阵营页，坐骑平时只抓 1 个列表页（物品页增量，见下）。
             # 和副本掉落一样每天最多跑一次，被拦只跳过本项。脚本最终失败直接报错、不写半截数据。
             if paused "阵营声望（Forever）"; then :
